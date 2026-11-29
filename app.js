@@ -330,8 +330,8 @@
   /* ---------------- مخزن البيانات: الإدارة ترفع سجل القيد وبيانات الموظفات من جهازها ----------------
    * يُقرأ الملف داخل المتصفح ويُرسل مباشرة إلى خادم المدرسة (Apps Script) فيُحفظ في ملف بيانات نوماس — لا يمر بأي طرف آخر. */
   var ST_F = {
-    st: [['name', 'اسم الطالبة', /^(اسم|الاسم)|اسم الطالب/], ['grade', 'الصف (إن كان منفصلًا عن الشعبة)', /^الصف|المستوى/], ['section', 'الشعبة', /الشعب|الفصل/], ['qid', 'الرقم الشخصي', /الرقم الشخصي|رقم شخصي|الهوية|QID/i],
-      ['nat', 'الجنسية', /الجنسي/], ['guardian', 'ولي الأمر', /ولي الأمر|ولي الامر|اسم ولي/], ['phone', 'هاتف ولي الأمر', /هاتف ولي|جوال ولي|رقم ولي/], ['mother', 'هاتف الأم', /الأم|الام/], ['father', 'هاتف الأب', /الأب|الاب/], ['other', 'رقم آخر', /آخر|اخر|الطوارئ/]],
+    st: [['name', 'اسم الطالبة', /^(اسم|الاسم)$|^اسم الطالب/], ['grade', 'الصف (إن كان منفصلًا عن الشعبة)', /^الصف$|^الصف |المستوى/], ['section', 'الشعبة', /الشعب|الفصل/], ['qid', 'الرقم الشخصي', /الرقم الشخصي|رقم شخصي|الهوية|QID|^الرقم$/i],
+      ['nat', 'الجنسية', /الجنسي/], ['guardian', 'اسم ولي الأمر', /^اسم ولي|^ولي ال(أ|ا)مر$/], ['rel', 'صلة القرابة', /القرابة/], ['phone', 'هاتف ولي الأمر', /هاتف ولي|جوال ولي/], ['mother', 'هاتف الأم', /(هاتف|جوال|رقم)\s*(ال)?(أ|ا)م$/], ['father', 'هاتف الأب', /(هاتف|جوال|رقم)\s*(ال)?(أ|ا)ب$/], ['other', 'رقم آخر', /رقم آخر|رقم اخر|الطوارئ/]],
     sf: [['name', 'اسم الموظفة', /الاسم|اسم/], ['role', 'الصفة', /الصفة|الوظيف|المسمى/], ['email', 'البريد الإلكتروني', /البريد|الإيميل|email/i], ['pin', 'الرقم السري (للجديدات فقط، اختياري)', /السري|PIN/i], ['sections', 'الشعب (للمعلمات، اختياري)', /الشعب/]]
   };
   var GRADE_W = { 'العاشر': 10, 'الحادي عشر': 11, 'الثاني عشر': 12 };
@@ -369,7 +369,10 @@
     var F = ST_F[k], head = [], rows = [], used = 0, secCol = 'الشعبة (من عنوان الورقة)', hasSecCol = false;
     var secOf = function (t) { var m = String(t || '').replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }).match(/\b(1[0-2])\s*[-\/\\]\s*(\d{1,2})\b/); return m ? Number(m[1]) + '-' + Number(m[2]) : ''; };
     wb.SheetNames.forEach(function (sn) {
-      var A = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '', raw: false }), best = -1, bs = 1;
+      var ws = wb.Sheets[sn], mr = 0, mc = 0;
+      Object.keys(ws).forEach(function (key) { if (key.charAt(0) === '!') return; var c = XLSX.utils.decode_cell(key); if (c.r > mr) mr = c.r; if (c.c > mc) mc = c.c; });
+      ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: mr, c: mc } }); /* بعض ملفات الأنظمة تحمل نطاقًا ناقصًا فيُقرأ جزء منها فقط */
+      var A = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }), best = -1, bs = 1;
       for (var i = 0; i < Math.min(40, A.length); i++) {
         var sc = 0, hasName = false;
         A[i].forEach(function (c) { c = String(c).trim(); if (!c || c.length > 40) return; if (F[0][2].test(c)) hasName = true; if (F.some(function (f) { return f[2].test(c); })) sc++; });
@@ -405,11 +408,12 @@
       return rows.map(function (r) {
         var o = {}; F.forEach(function (f) { o[f[0]] = M[f[0]] >= 0 ? String(r[M[f[0]]] == null ? '' : r[M[f[0]]]).trim() : ''; });
         if (k === 'st' && o.grade) { var g = GRADE_W[o.grade.replace(/^الصف\s*/, '').trim()] || (o.grade.match(/\d{1,2}/) || [''])[0]; if (g && /^\d{1,2}$/.test(o.section.replace(/\D/g, '')) && !/\d\s*[-\/]\s*\d/.test(o.section)) o.section = g + '-' + o.section.replace(/\D/g, ''); }
+        if (k === 'st') { if (o.rel && o.guardian && !/\(/.test(o.guardian)) o.guardian += ' (' + o.rel.replace(/\s+/g, ' ') + ')'; delete o.rel; }
         delete o.grade; return o;
       }).filter(function (o) { return o.name; });
     };
     var preview = function () {
-      var L = build(), cols = F.filter(function (f) { return f[0] !== 'grade'; });
+      var L = build(), cols = F.filter(function (f) { return f[0] !== 'grade' && f[0] !== 'rel'; });
       $('#pv_' + k).innerHTML = '<p class="muted" style="margin:10px 0 4px">معاينة أول 5 صفوف من ' + L.length + ':</p><div class="tw"><table class="t"><thead><tr>' + cols.map(function (f) { return '<th>' + esc(f[1].replace(/ \(.*\)/, '')) + '</th>'; }).join('') + '</tr></thead><tbody>' +
         L.slice(0, 5).map(function (o) { return '<tr>' + cols.map(function (f) { return '<td style="white-space:nowrap"' + (f[0] === 'section' ? ' dir="ltr"' : '') + '>' + esc(o[f[0]]) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
     };
@@ -2333,7 +2337,7 @@
   if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); }); }
   // تنبيه التحديث: الصفحة المفتوحة طوال اليوم لا ترى التعديلات الجديدة — نفحص كل 5 دقائق ونعرض زر «تحديث»
   (function () {
-    var cur = 'namoos-v73'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
+    var cur = 'namoos-v74'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
     var ver = function () { return fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (t) { var m = t.match(/namoos-v\d+/); return m ? m[0] : ''; }); };
     var show = function () {
       if (document.getElementById('upd-bar')) return;
