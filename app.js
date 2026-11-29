@@ -190,7 +190,7 @@
   function navList() {
     var l = ((S.sec === 'abs' && hasAbs() ? NAV_ABS : NAV)[S.me.role] || []).slice();
     if (S.me.role !== 'teacher' && S.me.role !== 'daily') l.splice(1, 0, ['approvals', 'طلبات الاعتماد', 'appr']);
-    if (S.me.role === 'admin') l.push(['backup', '💾 النسخ الاحتياطية']);
+    if (S.me.role === 'admin') l.push(['store', '🗄 مخزن البيانات'], ['backup', '💾 النسخ الاحتياطية']);
     if (S.me.role !== 'daily') l.push(['mySig', '✍ توقيعي']);
     return l;
   }
@@ -244,7 +244,7 @@
     $$('.nav button').forEach(function (b) { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     var m = $('#main'); if (!m) return;
     var fn = { record: vRecord, mine: vMine, tasks: function (e) { vTasks(e); }, tTasks: vTTasks, cases: vCases, outside: vOutside, tardy: vTardy, messages: vMessages, dash: vDash, report: vReport,
-      absRec: vAbsRec, absMine: vAbsMine, absTasks: vAbsTasks, absLog: vAbsLog, absStud: vAbsStud, absDep: vAbsDep, absDash: vAbsDash, dTardy: vDaily, dAbs: vDaily, myLog: vMyLog, staff: vStaff, studFile: vStudFile, board: vBoard, mySig: vMySig, approvals: vApprovals, backup: vBackup }[v];
+      absRec: vAbsRec, absMine: vAbsMine, absTasks: vAbsTasks, absLog: vAbsLog, absStud: vAbsStud, absDep: vAbsDep, absDash: vAbsDash, dTardy: vDaily, dAbs: vDaily, myLog: vMyLog, staff: vStaff, studFile: vStudFile, board: vBoard, mySig: vMySig, approvals: vApprovals, backup: vBackup, store: vStore }[v];
     m.innerHTML = secSwitch() + welcome() + '<div id="vw"></div>';
     $$('[data-sec]', m).forEach(function (b) { b.onclick = function () { if (b.dataset.sec !== S.sec) setSec(b.dataset.sec); }; });
     fn($('#vw'));
@@ -327,6 +327,79 @@
     }; });
   }
   /* ---------------- النسخ الاحتياطية (كما في سنابل) ---------------- */
+  /* ---------------- مخزن البيانات: الإدارة ترفع سجل القيد وبيانات الموظفات من جهازها ----------------
+   * يُقرأ الملف داخل المتصفح ويُرسل مباشرة إلى خادم المدرسة (Apps Script) فيُحفظ في ملف بيانات نوماس — لا يمر بأي طرف آخر. */
+  var ST_F = {
+    st: [['name', 'اسم الطالبة', /^(اسم|الاسم)|اسم الطالب/], ['grade', 'الصف (إن كان منفصلًا عن الشعبة)', /^الصف|المستوى/], ['section', 'الشعبة', /الشعب|الفصل/], ['qid', 'الرقم الشخصي', /الرقم الشخصي|رقم شخصي|الهوية|QID/i],
+      ['nat', 'الجنسية', /الجنسي/], ['guardian', 'ولي الأمر', /ولي الأمر|ولي الامر|اسم ولي/], ['phone', 'هاتف ولي الأمر', /هاتف ولي|جوال ولي|رقم ولي/], ['mother', 'هاتف الأم', /الأم|الام/], ['father', 'هاتف الأب', /الأب|الاب/], ['other', 'رقم آخر', /آخر|اخر|الطوارئ/]],
+    sf: [['name', 'اسم الموظفة', /الاسم|اسم/], ['role', 'الصفة', /الصفة|الوظيف|المسمى/], ['email', 'البريد الإلكتروني', /البريد|الإيميل|email/i], ['pin', 'الرقم السري (للجديدات فقط، اختياري)', /السري|PIN/i], ['sections', 'الشعب (للمعلمات، اختياري)', /الشعب/]]
+  };
+  var GRADE_W = { 'العاشر': 10, 'الحادي عشر': 11, 'الثاني عشر': 12 };
+  function loadXLSX() {
+    if (window.XLSX) return Promise.resolve();
+    return new Promise(function (ok, no) { var sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; sc.onload = ok; sc.onerror = function () { no(new Error('تعذّر تحميل قارئ ملفات Excel، تأكدي من الاتصال')); }; document.head.appendChild(sc); });
+  }
+  function vStore(el) {
+    el.innerHTML = '<h2>🗄 مخزن البيانات</h2><p class="sub">ترفع الإدارة من جهازها ملف سجل القيد وبيانات الموظفات، فيُقرأ الملف داخل المتصفح ويُحفظ مباشرة في ملف بيانات نوماس على خادم المدرسة. ' +
+      'التحديث بالدمج فقط: تُضاف الجديدات، وتُحدَّث بيانات التواصل للموجودات، ولا يُحذف أي سجل، ولا يُمس الرقم السري لموظفة موجودة.</p>' +
+      '<div id="stinfo" class="card muted">جارٍ قراءة المخزن…</div>' +
+      ['st', 'sf'].map(function (k) {
+        return '<div class="card"><h3 style="margin:0 0 6px">' + (k === 'st' ? '🎓 سجل القيد (الطالبات)' : '👩‍🏫 بيانات الموظفات') + '</h3>' +
+          '<p class="sub" style="margin:0 0 10px">' + (k === 'st' ? 'ملف Excel أو CSV فيه صف عناوين، مثل تصدير سجل القيد من النظام. يلزم عمودا الاسم والشعبة، والباقي اختياري.' : 'ملف Excel أو CSV فيه الاسم والصفة على الأقل. الصفات المعتمدة: معلمة، مشرفة إدارية، منسقة شؤون الطالبات، أخصائية اجتماعية، أخصائية نفسية، الإدارة، النائب الإداري، حصر الحضور.') + '</p>' +
+          '<label class="btn sec" style="cursor:pointer">📂 اختاري الملف<input type="file" id="f_' + k + '" accept=".xlsx,.xls,.csv" hidden></label> <span class="muted" id="fn_' + k + '"></span>' +
+          '<div id="map_' + k + '"></div></div>';
+      }).join('');
+    api('storeInfo', {}, true).then(function (r) {
+      var x = $('#stinfo'); if (x) x.innerHTML = '<b>في المخزن الآن:</b> ' + r.students + ' طالبة في ' + r.sections + ' شعبة (' + r.withQid + ' منهن بالرقم الشخصي) · ' + r.staff + ' موظفة';
+    }).catch(function (e) { var x = $('#stinfo'); if (x) x.textContent = e.message; });
+    ['st', 'sf'].forEach(function (k) {
+      $('#f_' + k).onchange = function () {
+        var f = this.files[0]; if (!f) return; $('#fn_' + k).textContent = f.name;
+        var box = $('#map_' + k); box.innerHTML = '<p class="muted">جارٍ قراءة الملف…</p>';
+        loadXLSX().then(function () { return f.arrayBuffer(); }).then(function (buf) {
+          var wb = XLSX.read(buf, { type: 'array' }), ws = wb.Sheets[wb.SheetNames[0]];
+          var A = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+          var hi = 0; for (var i = 0; i < Math.min(15, A.length); i++) if (A[i].some(function (c) { return /اسم|الاسم/.test(String(c)); })) { hi = i; break; }
+          storeMap(k, box, A[hi].map(function (h) { return String(h).trim(); }), A.slice(hi + 1).filter(function (r) { return r.some(function (c) { return String(c).trim(); }); }));
+        }).catch(function (e) { box.innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
+      };
+    });
+  }
+  function storeMap(k, box, head, rows) {
+    var F = ST_F[k], used = {};
+    var guess = F.map(function (f) { var j = -1; head.forEach(function (h, i) { if (j < 0 && !used[i] && f[2].test(h)) j = i; }); if (j >= 0) used[j] = 1; return j; });
+    box.innerHTML = '<p style="margin:10px 0 6px">قُرئ <b>' + rows.length + '</b> صفًا. طابقي كل حقل بعمود الملف (اخترتُ المطابقة تلقائيًا، عدّليها عند الحاجة):</p>' +
+      '<div class="tw"><table class="t"><tbody>' + F.map(function (f, i) {
+        return '<tr><td style="white-space:nowrap">' + esc(f[1]) + '</td><td><select data-fk="' + f[0] + '"><option value="-1">— لا يوجد —</option>' + head.map(function (h, j) { return '<option value="' + j + '"' + (guess[i] === j ? ' selected' : '') + '>' + esc(h || ('عمود ' + (j + 1))) + '</option>'; }).join('') + '</select></td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div id="pv_' + k + '"></div><div class="row" style="gap:10px;margin-top:10px"><button class="btn" id="go_' + k + '" type="button">💾 حفظ في المخزن</button></div><div id="rs_' + k + '"></div>';
+    var build = function () {
+      var M = {}; $$('[data-fk]', box).forEach(function (sl) { M[sl.dataset.fk] = Number(sl.value); });
+      return rows.map(function (r) {
+        var o = {}; F.forEach(function (f) { o[f[0]] = M[f[0]] >= 0 ? String(r[M[f[0]]] == null ? '' : r[M[f[0]]]).trim() : ''; });
+        if (k === 'st' && o.grade) { var g = GRADE_W[o.grade.replace(/^الصف\s*/, '').trim()] || (o.grade.match(/\d{1,2}/) || [''])[0]; if (g && /^\d{1,2}$/.test(o.section.replace(/\D/g, '')) && !/\d\s*[-\/]\s*\d/.test(o.section)) o.section = g + '-' + o.section.replace(/\D/g, ''); }
+        delete o.grade; return o;
+      }).filter(function (o) { return o.name; });
+    };
+    var preview = function () {
+      var L = build(), cols = F.filter(function (f) { return f[0] !== 'grade'; });
+      $('#pv_' + k).innerHTML = '<p class="muted" style="margin:10px 0 4px">معاينة أول 5 صفوف من ' + L.length + ':</p><div class="tw"><table class="t"><thead><tr>' + cols.map(function (f) { return '<th>' + esc(f[1].replace(/ \(.*\)/, '')) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        L.slice(0, 5).map(function (o) { return '<tr>' + cols.map(function (f) { return '<td style="white-space:nowrap"' + (f[0] === 'section' ? ' dir="ltr"' : '') + '>' + esc(o[f[0]]) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
+    };
+    $$('[data-fk]', box).forEach(function (sl) { sl.onchange = preview; }); preview();
+    $('#go_' + k).onclick = function () {
+      var L = build(), b = this;
+      if (k === 'st' && L.some(function (o) { return !o.section; })) { toast('يوجد طالبات بلا شعبة — طابقي عمود الشعبة أولًا'); return; }
+      b.disabled = true; b.textContent = 'جارٍ الحفظ…';
+      api(k === 'st' ? 'importStudents' : 'importStaff', { rows: L }).then(function (r) {
+        b.textContent = '✔ تم الحفظ';
+        $('#rs_' + k).innerHTML = '<div class="card" style="margin-top:10px;background:var(--ok-l)"><b>تم الحفظ في المخزن:</b> أُضيفت ' + r.added + '، وحُدّثت ' + r.updated + '، وبدون تغيير ' + r.same + (r.skipped ? '، وتُجوهل ' + r.skipped + ' (ناقص أو مكرر)' : '') + '.' +
+          (r.diff && r.diff.length ? '<p style="margin:8px 0 4px"><b>تنبيه:</b> ' + r.diff.length + ' طالبة اختلف اسمها أو شعبتها في الملف عن المخزن. لم يُغيَّر ذلك حفاظًا على ربط حالاتها، وعدّليه يدويًا في المخزن إن كان صحيحًا:</p><ul>' + r.diff.slice(0, 30).map(function (d) { return '<li>' + esc(d.old) + ' ← ' + esc(d.now) + '</li>'; }).join('') + '</ul>' : '') +
+          (r.badRole && r.badRole.length ? '<p style="margin:8px 0 4px"><b>صفة غير معتمدة (لم تُغيَّر):</b> ' + esc(r.badRole.join('، ')) + '</p>' : '') +
+          (r.newPins && r.newPins.length ? '<p style="margin:8px 0 4px"><b>الأرقام السرية للموظفات الجديدات</b> (تظهر هنا مرة واحدة، انسخيها):</p><div class="tw"><table class="t"><tbody>' + r.newPins.map(function (p) { return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.role) + '</td><td dir="ltr"><b>' + esc(p.pin) + '</b></td></tr>'; }).join('') + '</tbody></table></div>' : '') + '</div>';
+        api('storeInfo', {}, true).then(function (x) { var t = $('#stinfo'); if (t) t.innerHTML = '<b>في المخزن الآن:</b> ' + x.students + ' طالبة في ' + x.sections + ' شعبة (' + x.withQid + ' منهن بالرقم الشخصي) · ' + x.staff + ' موظفة'; });
+      }).catch(function (e) { b.disabled = false; b.textContent = '💾 حفظ في المخزن'; toast(e.message); });
+    };
+  }
   function vBackup(el) {
     el.innerHTML = '<h2>💾 النسخ الاحتياطية</h2><p class="sub">نسخة كاملة من بيانات نوماس (الشيت بكل أوراقه) تُحفظ في مجلد «نسخ نوماس الاحتياطية» على Google Drive. لا تُحذف أي نسخة، ويمكنكِ فتح أي نسخة واسترجاع ما تحتاجينه منها.</p><div id="bkx" class="card">جارٍ التحميل…</div>';
     var draw = function (r) {
@@ -2232,7 +2305,7 @@
   if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); }); }
   // تنبيه التحديث: الصفحة المفتوحة طوال اليوم لا ترى التعديلات الجديدة — نفحص كل 5 دقائق ونعرض زر «تحديث»
   (function () {
-    var cur = 'namoos-v70'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
+    var cur = 'namoos-v71'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
     var ver = function () { return fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (t) { var m = t.match(/namoos-v\d+/); return m ? m[0] : ''; }); };
     var show = function () {
       if (document.getElementById('upd-bar')) return;

@@ -8,7 +8,7 @@
  */
 
 var TZ = 'Asia/Qatar';
-var VERSION = '2.24.1';
+var VERSION = '2.25.0';
 
 /* ============================================================
  *  أسماء الأوراق والأعمدة
@@ -82,7 +82,7 @@ function out_(o) {
 }
 
 var PUBLIC = { login: 1, ping: 1 };
-var WRITES = { withdrawApproval: 1, revokeApproval: 1, remindApproval: 1, backupNow: 1, setAutoBackup: 1, fixStageDoc: 1, requestApproval: 1, approveForm: 1, saveFormState: 1, saveSignature: 1, deleteSignature: 1, sendForm: 1, editTeacher: 1, editCase: 1, editTardy: 1, editAbsence: 1, recordTeacher: 1, updateTeacher: 1, deleteTeacher: 1, createCase: 1, documentCase: 1, deleteCase: 1,
+var WRITES = { importStudents: 1, importStaff: 1, withdrawApproval: 1, revokeApproval: 1, remindApproval: 1, backupNow: 1, setAutoBackup: 1, fixStageDoc: 1, requestApproval: 1, approveForm: 1, saveFormState: 1, saveSignature: 1, deleteSignature: 1, sendForm: 1, editTeacher: 1, editCase: 1, editTardy: 1, editAbsence: 1, recordTeacher: 1, updateTeacher: 1, deleteTeacher: 1, createCase: 1, documentCase: 1, deleteCase: 1,
   recordTardy: 1, deleteTardy: 1, sendMessage: 1, markRead: 1,
   recordAbsence: 1, markLateArrival: 1, decideAbsence: 1, documentAbsence: 1, deleteAbsence: 1 };
 
@@ -1021,6 +1021,89 @@ API.saveFormState = function (me, req) {
   if (r) sh.getRange(r, 1, 1, 4).setValues([row]); else sh.appendRow(row);
   return { ok: true };
 };
+
+/* ===== مخزن البيانات: ترفع الإدارة سجل القيد وبيانات الموظفات من جهازها مباشرة إلى هذا الملف =====
+ * التحديث بالدمج فقط: لا يُحذف أي سجل، ولا يُغيَّر اسم طالبة أو شعبتها المرتبطان بالحالات، ولا يُمس الرقم السري لموظفة موجودة. */
+function storeAdmin_(me) { if (me.role !== 'admin') throw new Error('مخزن البيانات للإدارة فقط'); }
+function colIdx_(sh, names) {
+  var head = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(str_), out = {};
+  names.forEach(function (h) { var i = head.indexOf(h); if (i < 0) { i = head.length; head.push(h); sh.getRange(1, i + 1).setValue(h); } out[h] = i; });
+  return { idx: out, width: head.length };
+}
+function normSec_(v) {
+  if (v instanceof Date) return secFromDate_(v);
+  var t = str_(v).replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); });
+  var m = t.match(/(\d{1,2})\s*[-\/\\.ـ ]\s*(\d{1,2})/); return m ? Number(m[1]) + '-' + Number(m[2]) : t;
+}
+function normDigits_(v) { return str_(v).replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }).replace(/\.0+$/, ''); }
+API.storeInfo = function (me) {
+  storeAdmin_(me);
+  var st = students_(), us = users_(), secs = {};
+  st.forEach(function (x) { secs[x.section] = 1; });
+  return { students: st.length, sections: Object.keys(secs).length, staff: us.length, withQid: st.filter(function (x) { return x.qid; }).length };
+};
+API.importStudents = function (me, req) {
+  storeAdmin_(me);
+  var rows = (req.rows || []).slice(0, 3000), sh = sheet_(SH.students);
+  var C = colIdx_(sh, ['الاسم', 'الشعبة', 'ولي الأمر', 'هاتف ولي الأمر', 'الرقم الشخصي', 'الجنسية', 'أرقام التواصل']), I = C.idx;
+  var n = sh.getLastRow(), data = n >= 2 ? sh.getRange(2, 1, n - 1, C.width).getValues() : [];
+  var byQ = {}, byNS = {};
+  data.forEach(function (r, i) { var q = normDigits_(r[I['الرقم الشخصي']]); if (q) byQ[q] = i; byNS[str_(r[I['الاسم']]) + '|' + normSec_(r[I['الشعبة']])] = i; });
+  var res = { added: 0, updated: 0, same: 0, skipped: 0, diff: [] }, adds = [], dirty = {};
+  rows.forEach(function (x) {
+    var name = str_(x.name).replace(/\s+/g, ' '), sec = normSec_(x.section), q = normDigits_(x.qid);
+    if (!name || !sec) { res.skipped++; return; }
+    var phones = [['الأم', x.mother], ['الأب', x.father], ['رقم آخر', x.other]].filter(function (p) { return normDigits_(p[1]); }).map(function (p) { return p[0] + ': ' + normDigits_(p[1]); }).join(' | ');
+    var ph = normDigits_(x.phone) || normDigits_(x.mother) || normDigits_(x.father);
+    var i = q && byQ[q] !== undefined ? byQ[q] : byNS[name + '|' + sec];
+    if (i === undefined) {
+      var r = []; for (var k = 0; k < C.width; k++) r.push('');
+      r[I['الاسم']] = name; r[I['الشعبة']] = sec; r[I['ولي الأمر']] = str_(x.guardian); r[I['هاتف ولي الأمر']] = ph; r[I['الرقم الشخصي']] = q; r[I['الجنسية']] = str_(x.nat); r[I['أرقام التواصل']] = phones;
+      adds.push(r); res.added++; if (q) byQ[q] = -1; byNS[name + '|' + sec] = -1; return;
+    }
+    if (i < 0) { res.skipped++; return; }
+    var row = data[i], ch = false, set = function (h, v) { if (v && str_(row[I[h]]) !== v) { row[I[h]] = v; ch = true; } };
+    set('ولي الأمر', str_(x.guardian)); set('هاتف ولي الأمر', ph); set('الرقم الشخصي', q); set('الجنسية', str_(x.nat)); set('أرقام التواصل', phones);
+    if (str_(row[I['الاسم']]) !== name || normSec_(row[I['الشعبة']]) !== sec) res.diff.push({ old: str_(row[I['الاسم']]) + ' — ' + normSec_(row[I['الشعبة']]), now: name + ' — ' + sec });
+    if (ch) { res.updated++; dirty[i] = 1; } else res.same++;
+  });
+  Object.keys(dirty).forEach(function (i) { sh.getRange(Number(i) + 2, 1, 1, C.width).setValues([data[i]]); });
+  if (adds.length) { sh.getRange(n + 1, I['الشعبة'] + 1, adds.length, 1).setNumberFormat('@'); sh.getRange(n + 1, I['الرقم الشخصي'] + 1, adds.length, 1).setNumberFormat('@'); sh.getRange(n + 1, 1, adds.length, C.width).setValues(adds); }
+  flush_();
+  res.diff = res.diff.slice(0, 200);
+  return res;
+};
+API.importStaff = function (me, req) {
+  storeAdmin_(me);
+  var rows = (req.rows || []).slice(0, 500), sh = sheet_(SH.users);
+  var C = colIdx_(sh, ['الاسم', 'الصفة', 'البريد الإلكتروني', 'الرقم السري', 'الشعب']), I = C.idx;
+  var n = sh.getLastRow(), data = n >= 2 ? sh.getRange(2, 1, n - 1, C.width).getValues() : [], by = {}, pins = {};
+  data.forEach(function (r, i) { by[str_(r[I['الاسم']])] = i; pins[str_(r[I['الرقم السري']])] = 1; });
+  var res = { added: 0, updated: 0, same: 0, skipped: 0, newPins: [], badRole: [] }, adds = [], dirty = {};
+  var newPin = function (len) { var p; do { p = String(Math.floor(Math.pow(10, len - 1) + Math.random() * 9 * Math.pow(10, len - 1))); } while (pins[p]); pins[p] = 1; return p; };
+  rows.forEach(function (x) {
+    var name = str_(x.name).replace(/\s+/g, ' '), role = str_(x.role);
+    if (!name) { res.skipped++; return; }
+    if (role && !ROLE_OF[role]) { res.badRole.push(name + ' (' + role + ')'); role = ''; }
+    var i = by[name];
+    if (i === undefined) {
+      if (!role) { res.skipped++; return; }
+      var r = []; for (var k = 0; k < C.width; k++) r.push('');
+      var pin = normDigits_(x.pin); if (!pin || pins[pin]) pin = newPin(ROLE_OF[role] === 'teacher' ? 4 : 6); else pins[pin] = 1;
+      r[I['الاسم']] = name; r[I['الصفة']] = role; r[I['البريد الإلكتروني']] = str_(x.email); r[I['الرقم السري']] = pin; r[I['الشعب']] = str_(x.sections);
+      adds.push(r); by[name] = -1; res.added++; res.newPins.push({ name: name, role: role, pin: pin }); return;
+    }
+    if (i < 0) { res.skipped++; return; }
+    var row = data[i], ch = false, set = function (h, v) { if (v && str_(row[I[h]]) !== v) { row[I[h]] = v; ch = true; } };
+    set('الصفة', role); set('البريد الإلكتروني', str_(x.email)); set('الشعب', str_(x.sections));
+    if (ch) { res.updated++; dirty[i] = 1; } else res.same++;
+  });
+  Object.keys(dirty).forEach(function (i) { sh.getRange(Number(i) + 2, 1, 1, C.width).setValues([data[i]]); });
+  if (adds.length) { sh.getRange(n + 1, I['الرقم السري'] + 1, adds.length, 1).setNumberFormat('@'); sh.getRange(n + 1, 1, adds.length, C.width).setValues(adds); }
+  flush_();
+  return res;
+};
+API.roleNames = function (me) { storeAdmin_(me); return { roles: Object.keys(ROLE_OF) }; };
 
 /* ===== الإجراء الورقي لكل استمارة (للتقرير الشهري): هل عُبّئت، وهل اعتُمدت ===== */
 API.paperStatus = function (me, req) {
