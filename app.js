@@ -357,18 +357,46 @@
         var f = this.files[0]; if (!f) return; $('#fn_' + k).textContent = f.name;
         var box = $('#map_' + k); box.innerHTML = '<p class="muted">جارٍ قراءة الملف…</p>';
         loadXLSX().then(function () { return f.arrayBuffer(); }).then(function (buf) {
-          var wb = XLSX.read(buf, { type: 'array' }), ws = wb.Sheets[wb.SheetNames[0]];
-          var A = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-          var hi = 0; for (var i = 0; i < Math.min(15, A.length); i++) if (A[i].some(function (c) { return /اسم|الاسم/.test(String(c)); })) { hi = i; break; }
-          storeMap(k, box, A[hi].map(function (h) { return String(h).trim(); }), A.slice(hi + 1).filter(function (r) { return r.some(function (c) { return String(c).trim(); }); }));
+          var R = storeRead(k, XLSX.read(buf, { type: 'array' }));
+          if (!R.rows.length) { box.innerHTML = '<p class="muted">لم أجد في الملف صف عناوين فيه «الاسم» مع عمود آخر معروف (الشعبة، الصف، الرقم الشخصي…). تأكدي أنه ملف سجل القيد بصيغة Excel.</p>'; return; }
+          storeMap(k, box, R.head, R.rows, R.note);
         }).catch(function (e) { box.innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
       };
     });
   }
-  function storeMap(k, box, head, rows) {
+  /* قراءة كل أوراق الملف: صف العناوين = أكثر صف فيه عناوين معروفة، والشعبة من عمودها أو من اسم الورقة أو عنوانها */
+  function storeRead(k, wb) {
+    var F = ST_F[k], head = [], rows = [], used = 0, secCol = 'الشعبة (من عنوان الورقة)', hasSecCol = false;
+    var secOf = function (t) { var m = String(t || '').replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }).match(/\b(1[0-2])\s*[-\/\\]\s*(\d{1,2})\b/); return m ? Number(m[1]) + '-' + Number(m[2]) : ''; };
+    wb.SheetNames.forEach(function (sn) {
+      var A = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '', raw: false }), best = -1, bs = 1;
+      for (var i = 0; i < Math.min(40, A.length); i++) {
+        var sc = 0, hasName = false;
+        A[i].forEach(function (c) { c = String(c).trim(); if (!c || c.length > 40) return; if (F[0][2].test(c)) hasName = true; if (F.some(function (f) { return f[2].test(c); })) sc++; });
+        if (hasName && sc > bs) { bs = sc; best = i; }
+      }
+      if (best < 0) return;
+      used++;
+      var H = A[best].map(function (h) { return String(h).replace(/\s+/g, ' ').trim(); });
+      var sec = secOf(sn); for (var j = 0; j < best && !sec; j++) sec = secOf(A[j].join(' '));
+      H.forEach(function (h) { if (h && head.indexOf(h) < 0) head.push(h); });
+      if (sec && head.indexOf(secCol) < 0) { head.push(secCol); hasSecCol = true; }
+      A.slice(best + 1).forEach(function (r) {
+        if (!r.some(function (c) { return String(c).trim(); })) return;
+        var o = head.map(function () { return ''; });
+        H.forEach(function (h, j) { if (h) o[head.indexOf(h)] = r[j]; });
+        if (sec) o[head.indexOf(secCol)] = sec;
+        rows.push(o);
+      });
+    });
+    rows.forEach(function (r) { while (r.length < head.length) r.push(''); });
+    return { head: head, rows: rows, note: used > 1 ? 'قُرئت ' + used + ' أوراق من الملف ودُمجت.' : '' };
+  }
+  function storeMap(k, box, head, rows, note) {
     var F = ST_F[k], used = {};
     var guess = F.map(function (f) { var j = -1; head.forEach(function (h, i) { if (j < 0 && !used[i] && f[2].test(h)) j = i; }); if (j >= 0) used[j] = 1; return j; });
-    box.innerHTML = '<p style="margin:10px 0 6px">قُرئ <b>' + rows.length + '</b> صفًا. طابقي كل حقل بعمود الملف (اخترتُ المطابقة تلقائيًا، عدّليها عند الحاجة):</p>' +
+    if (k === 'st' && guess[2] < 0) { var sc2 = head.indexOf('الشعبة (من عنوان الورقة)'); if (sc2 >= 0) guess[2] = sc2; }
+    box.innerHTML = (note ? '<p class="muted" style="margin:10px 0 0">' + esc(note) + '</p>' : '') + '<p style="margin:10px 0 6px">قُرئ <b>' + rows.length + '</b> صفًا. طابقي كل حقل بعمود الملف (اخترتُ المطابقة تلقائيًا، عدّليها عند الحاجة):</p>' +
       '<div class="tw"><table class="t"><tbody>' + F.map(function (f, i) {
         return '<tr><td style="white-space:nowrap">' + esc(f[1]) + '</td><td><select data-fk="' + f[0] + '"><option value="-1">— لا يوجد —</option>' + head.map(function (h, j) { return '<option value="' + j + '"' + (guess[i] === j ? ' selected' : '') + '>' + esc(h || ('عمود ' + (j + 1))) + '</option>'; }).join('') + '</select></td></tr>'; }).join('') + '</tbody></table></div>' +
       '<div id="pv_' + k + '"></div><div class="row" style="gap:10px;margin-top:10px"><button class="btn" id="go_' + k + '" type="button">💾 حفظ في المخزن</button></div><div id="rs_' + k + '"></div>';
@@ -2305,7 +2333,7 @@
   if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); }); }
   // تنبيه التحديث: الصفحة المفتوحة طوال اليوم لا ترى التعديلات الجديدة — نفحص كل 5 دقائق ونعرض زر «تحديث»
   (function () {
-    var cur = 'namoos-v72'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
+    var cur = 'namoos-v73'; // رقم نسخة الواجهة المفتوحة الآن (يُرفع مع كل تحديث مع رقم sw.js)
     var ver = function () { return fetch('sw.js?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (t) { var m = t.match(/namoos-v\d+/); return m ? m[0] : ''; }); };
     var show = function () {
       if (document.getElementById('upd-bar')) return;
