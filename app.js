@@ -174,7 +174,7 @@
     coordinator: [['board', 'تنظيم مهامي', 'board'], ['report', 'التقرير الشهري'], ['tasks', 'المهام', 'tasks'], ['studFile', 'ملف الطالبات'], ['cases', 'كل الحالات'], ['staff', 'إجراءات المشرفات'], ['myLog', 'طباعة إجراءاتي'], ['messages', 'الرسائل', 'messages']],
     social: [['board', 'تنظيم مهامي', 'board'], ['tasks', 'المهام', 'tasks'], ['cases', 'كل الحالات'], ['myLog', 'طباعة إجراءاتي'], ['messages', 'الرسائل', 'messages']],
     psych: [['board', 'تنظيم مهامي', 'board'], ['tasks', 'المهام', 'tasks'], ['cases', 'كل الحالات'], ['myLog', 'طباعة إجراءاتي'], ['messages', 'الرسائل', 'messages']],
-    admin: [['dash', 'لوحة التحكم'], ['report', 'التقرير الشهري'], ['tasks', 'مهام الإدارة', 'tasks'], ['studFile', 'ملف الطالبات'], ['cases', 'كل الحالات'], ['outside', 'تسجيل مخالفة'], ['tardy', 'التأخير الصباحي'], ['staff', 'طباعة الإجراءات'], ['messages', 'الرسائل', 'messages']],
+    admin: [['dash', 'لوحة التحكم'], ['report', 'التقرير الشهري'], ['tasks', 'مهام الإدارة', 'tasks'], ['studFile', 'ملف الطالبات'], ['cases', 'كل الحالات'], ['pledges', '📜 التعهدات'], ['outside', 'تسجيل مخالفة'], ['tardy', 'التأخير الصباحي'], ['staff', 'طباعة الإجراءات'], ['messages', 'الرسائل', 'messages']],
     daily: [['dTardy', 'حصيلة التأخير'], ['dAbs', 'حصيلة الغياب'], ['messages', 'الرسائل', 'messages']]
   };
   var NAV_ABS = {
@@ -244,7 +244,7 @@
     $$('.nav button').forEach(function (b) { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     var m = $('#main'); if (!m) return;
     var fn = { record: vRecord, mine: vMine, tasks: function (e) { vTasks(e); }, tTasks: vTTasks, cases: vCases, outside: vOutside, tardy: vTardy, messages: vMessages, dash: vDash, report: vReport,
-      absRec: vAbsRec, absMine: vAbsMine, absTasks: vAbsTasks, absLog: vAbsLog, absStud: vAbsStud, absDep: vAbsDep, absDash: vAbsDash, dTardy: vDaily, dAbs: vDaily, myLog: vMyLog, staff: vStaff, studFile: vStudFile, board: vBoard, mySig: vMySig, approvals: vApprovals, backup: vBackup, store: vStore }[v];
+      absRec: vAbsRec, absMine: vAbsMine, absTasks: vAbsTasks, absLog: vAbsLog, absStud: vAbsStud, absDep: vAbsDep, absDash: vAbsDash, dTardy: vDaily, dAbs: vDaily, myLog: vMyLog, staff: vStaff, studFile: vStudFile, pledges: vPledges, board: vBoard, mySig: vMySig, approvals: vApprovals, backup: vBackup, store: vStore }[v];
     m.innerHTML = secSwitch() + welcome() + '<div id="vw"></div>';
     $$('[data-sec]', m).forEach(function (b) { b.onclick = function () { if (b.dataset.sec !== S.sec) setSec(b.dataset.sec); }; });
     fn($('#vw'));
@@ -975,6 +975,60 @@
 
   /* ---------- ملف الطالبات (المشرفة): حالة كل طالبة ومخالفاتها مع التعديل والإجراء ---------- */
   function gradeLabel(sec) { return { '10': 'العاشر', '11': 'الحادي عشر', '12': 'الثاني عشر' }[String(sec).split('-')[0]] || ''; }
+  /* ---------------- 📜 التعهدات (للإدارة فقط): حسب الصف ثم حسب المخالفة — النماذج والكشف والإحصائية ---------------- */
+  var PL = { g: 'all' };
+  function vPledges(el) {
+    if (S.me.role !== 'admin') { el.innerHTML = '<div class="empty card">هذه الصفحة للإدارة فقط.</div>'; return; }
+    var NF = window.NamoosForms;
+    var all = [];
+    ((S.boot && S.boot.cases) || []).forEach(function (c) {
+      (NF && NF.pledgeIds ? NF.pledgeIds(c) : []).forEach(function (id) { all.push({ id: id, o: c, g: String(c.section).split('-')[0], v: c.violation || 'مخالفة', t: NF.pledgeTitle(id) }); });
+    });
+    var GN = [['10', 'العاشر'], ['11', 'الحادي عشر'], ['12', 'الثاني عشر']];
+    var cntG = function (g) { return all.filter(function (x) { return x.g === g; }).length; };
+    var L = all.filter(function (x) { return PL.g === 'all' || x.g === PL.g; });
+    L.sort(function (a, b) { return a.v === b.v ? (a.o.section === b.o.section ? (a.o.date < b.o.date ? -1 : 1) : (a.o.section < b.o.section ? -1 : 1)) : (a.v < b.v ? -1 : 1); });
+    var groups = {}, order = [];
+    L.forEach(function (x) { if (!groups[x.v]) { groups[x.v] = []; order.push(x.v); } groups[x.v].push(x); });
+    order.sort(function (a, b) { return groups[b].length - groups[a].length; });
+    var gLabel = PL.g === 'all' ? 'جميع الصفوف' : 'الصف ' + GN.filter(function (x) { return x[0] === PL.g; })[0][1];
+    var mx = Math.max.apply(null, order.map(function (v) { return groups[v].length; }).concat([1]));
+    var studs = {}; L.forEach(function (x) { studs[x.o.student + '|' + x.o.section] = 1; });
+    el.innerHTML = '<h2>📜 التعهدات</h2>' +
+      '<div class="card noprint"><p class="sub">هنا تعهدات الطالبات المأخوذة في حالات السلوك، مقسّمة حسب الصف ثم حسب المخالفة. اختاري الصف، ثم نزّلي نماذج التعهد المعبّأة في ملف PDF واحد، أو اطبعي الكشف والإحصائية.</p>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' + [['all', 'الكل', all.length]].concat(GN.map(function (x) { return [x[0], x[1], cntG(x[0])]; })).map(function (x) {
+        return '<button type="button" class="btn' + (PL.g === x[0] ? '' : ' sec') + '" data-plg="' + x[0] + '">' + x[1] + ' (' + x[2] + ')</button>';
+      }).join('') + '</div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button type="button" class="btn" id="pl-all"' + (L.length ? '' : ' disabled') + '>⬇ تحميل نماذج التعهد (' + esc(gLabel) + ') PDF</button><button type="button" class="btn sec" id="pl-print"' + (L.length ? '' : ' disabled') + '>🖨 طباعة الكشف والإحصائية</button></div>' +
+      '<div id="pl-prog" class="sub" style="margin-top:6px"></div></div>' +
+      '<article class="report mylog">' +
+      '<h1>مدرسة الشيماء الثانوية للبنات</h1><div style="text-align:center;font-weight:700;margin-top:6px">كشف تعهدات الطالبات وإحصائيتها — ' + esc(gLabel) + '</div>' +
+      '<div class="mltiles"><div><b>' + L.length + '</b>تعهد</div><div><b>' + Object.keys(studs).length + '</b>طالبة</div><div><b>' + order.length + '</b>نوع مخالفة</div>' +
+      (PL.g === 'all' ? GN.map(function (x) { return '<div><b>' + cntG(x[0]) + '</b>' + x[1] + '</div>'; }).join('') : '') + '</div>' +
+      (L.length ? '<h3 class="mlgh">الإحصائية حسب المخالفة</h3><div class="tw"><table class="t mlt"><thead><tr><th>المخالفة</th><th style="width:45%">المؤشر</th><th>العدد</th><th>النسبة</th></tr></thead><tbody>' +
+        order.map(function (v) { var n = groups[v].length; return '<tr><td>' + esc(v) + '</td><td><div style="width:100%;min-width:120px;background:#EEF1F3;border-radius:6px;height:14px;overflow:hidden;-webkit-print-color-adjust:exact;print-color-adjust:exact"><i style="-webkit-print-color-adjust:exact;print-color-adjust:exact;display:block;height:100%;width:' + Math.round(100 * n / mx) + '%;background:#1F8A8A;border-radius:6px"></i></div></td><td class="nw"><b>' + n + '</b></td><td class="nw">' + Math.round(100 * n / L.length) + '%</td></tr>'; }).join('') +
+        '</tbody></table></div>' +
+        order.map(function (v) { var G = groups[v]; return '<h3 class="mlgh">' + esc(v) + ' <span>(' + G.length + ')</span> <button type="button" class="btn sec noprint" style="padding:4px 10px;font-size:12px" data-plv="' + esc(v) + '">⬇ نماذج هذه المخالفة PDF</button></h3>' +
+          '<div class="tw"><table class="t mlt"><thead><tr><th>م</th><th>الطالبة</th><th>الشعبة</th><th>نوع التعهد</th><th>المرة</th><th>تاريخ المخالفة</th><th class="noprint">النموذج</th></tr></thead><tbody>' +
+          G.map(function (x, i) { return '<tr><td>' + (i + 1) + '</td><td class="nw">' + esc(nm3(x.o.student)) + '</td><td class="nw">' + esc(x.o.section) + '</td><td>' + esc(x.t) + '</td><td class="nw">' + esc(x.o.rep || '') + '</td><td class="nw">' + ar(x.o.date) + '</td><td class="noprint"><button type="button" class="btn sec" style="padding:3px 9px;font-size:12px" data-nform="' + x.id + '" data-nk="case" data-nid="' + esc(x.o.id) + '">🖨 فتح</button></td></tr>'; }).join('') +
+          '</tbody></table></div>'; }).join('')
+        : '<div class="empty">لا توجد تعهدات مسجّلة ' + (PL.g === 'all' ? '' : 'في ' + esc(gLabel)) + ' حتى الآن.</div>') +
+      '<div class="sig"><div><b>النائبة الإدارية</b>أ. وداد الكربي</div><div><b>نائب المديرة للشؤون الأكاديمية</b>أ. آسيا الذبياني</div><div><b>مديرة المدرسة</b>أ. شيخة الرميحي</div></div>' +
+      '</article>';
+    $$('[data-plg]', el).forEach(function (b) { b.onclick = function () { PL.g = b.dataset.plg; vPledges(el); }; });
+    var busy = false;
+    var dl = function (items, name, btn) {
+      if (busy || !items.length) return; busy = true; var lbl = btn.textContent; btn.disabled = true;
+      var pr = $('#pl-prog');
+      NF.bulkPdf(items, name, function (k, n) { if (pr) pr.textContent = 'جارٍ تجهيز النماذج… ' + k + ' من ' + n; })
+        .then(function () { toast('⬇ تم تجهيز ملف النماذج', 'ok'); }, function () { toast('تعذّر تجهيز الملف، حاولي مرة أخرى', 'bad'); })
+        .then(function () { busy = false; btn.disabled = false; btn.textContent = lbl; if (pr) pr.textContent = ''; });
+    };
+    var ordered = function () { var out = []; order.forEach(function (v) { out = out.concat(groups[v]); }); return out; };
+    var ab = $('#pl-all'); if (ab) ab.onclick = function () { dl(ordered(), 'تعهدات الطالبات — ' + gLabel, ab); };
+    $$('[data-plv]', el).forEach(function (b) { b.onclick = function () { dl(groups[b.dataset.plv] || [], 'تعهدات ' + b.dataset.plv + ' — ' + gLabel, b); }; });
+    var pb = $('#pl-print'); if (pb) pb.onclick = function () { window.print(); };
+  }
   function vStudFile(el) {
     var b = S.boot, st = myStage(), F = S.sf || (S.sf = { tab: 'att', sec: '', q: '', open: {}, one: {} });
     var remote = S.me.role !== 'supervisor';

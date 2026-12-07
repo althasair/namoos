@@ -926,6 +926,41 @@
         '<span class="fchip off" title="غير مطلوب في هذه المرحلة">' + DEF[id].title + '</span>';
     }).join('');
   }
-  window.NamoosForms = { init: function (ctx) { N = ctx; }, buttons: buttons, required: required, chips: chips, _build: function (id, o) { return DEF[id].build(o); }, _open: function (id, kind, oid, ap) { return open(id, kind, oid, ap); }, trail: trail,
+  /* ---------- التعهدات (للإدارة): أي نماذج التعهد تخص الحالة، وتنزيلها مجمّعة في ملف PDF واحد ---------- */
+  var PLEDGE = ['g1', 'g3', 'g4'];
+  function pledgeIds(o) { if (!o || isAbs(o)) return []; return PLEDGE.filter(function (id) { try { return GUIDE[id].when(o); } catch (er) { return false; } }); }
+  function bulkPdf(items, fname, onProg) {
+    var stage = document.createElement('div');
+    stage.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1';
+    document.body.appendChild(stage);
+    var saveCUR = CUR, pdf = null, i = 0;
+    var next = function () {
+      if (i >= items.length) return Promise.resolve();
+      var it = items[i++], d = DEF[it.id];
+      var paper = document.createElement('article');
+      paper.className = 'nf-paper nf-gdoc';
+      paper.innerHTML = d.build(it.o);
+      stage.innerHTML = ''; stage.appendChild(paper);
+      CUR = { id: it.id, o: it.o, d: d, kind: 'case' };
+      var key = [it.id, 'case', it.o.id].join('|');
+      return N.api('formState', { key: key }, true).catch(function () { return null; }).then(function (r) {
+        if (r && r.data) fsApply(paper, r.data);
+        fit(paper);
+        return window.html2canvas(paper, { scale: 2, backgroundColor: '#ffffff', useCORS: true, ignoreElements: function (el) { return el.classList && el.classList.contains('nf-noprint'); } });
+      }).then(function (cv) {
+        if (!pdf) pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' }); else pdf.addPage();
+        var w = 190, h = cv.height * w / cv.width;
+        if (h > 277) { h = 277; w = cv.width * h / cv.height; }
+        pdf.addImage(cv.toDataURL('image/jpeg', 0.9), 'JPEG', (210 - w) / 2, 10, w, h);
+        if (onProg) onProg(i, items.length);
+        return next();
+      });
+    };
+    return loadLibs().then(next).then(function () {
+      CUR = saveCUR; stage.remove();
+      if (pdf) pdf.save(String(fname).replace(/[\\/:*?"<>|]/g, ' ') + '.pdf');
+    }, function (err) { CUR = saveCUR; stage.remove(); throw err; });
+  }
+  window.NamoosForms = { init: function (ctx) { N = ctx; }, pledgeIds: pledgeIds, pledgeTitle: function (id) { return (DEF[id] || {}).title || id; }, bulkPdf: bulkPdf, buttons: buttons, required: required, chips: chips, _build: function (id, o) { return DEF[id].build(o); }, _open: function (id, kind, oid, ap) { return open(id, kind, oid, ap); }, trail: trail,
     download: function (id, kind, oid) { open(id, kind, oid); setTimeout(function () { var b = document.getElementById('nf-dl'); if (b) b.click(); }, 1200); } };
 })();
